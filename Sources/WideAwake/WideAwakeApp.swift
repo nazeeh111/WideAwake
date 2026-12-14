@@ -4,7 +4,21 @@ import ServiceManagement
 
 @main @MainActor enum WideAwakeApp {
     static func main() {
-        if CommandLine.arguments.dropFirst().first == "--inspect-recovery" {
+        let command = CommandLine.arguments.dropFirst().first
+        if command == "--help" || command == "-h" {
+            print("""
+            WideAwake  ·  macOS lid timer
+            Open the app, choose a duration and wait for Ready before closing.
+            Reopening or Turn off cancels the timer.
+
+            WideAwake --inspect-recovery DIRECTORY
+              Read session.json and state.json without starting the app or changing power.
+              Exit 0 includes missing records. Unreadable records return 2.
+              The report describes saved intent only. Hardware status is unknown.
+            """)
+            return
+        }
+        if command == "--inspect-recovery" {
             guard CommandLine.arguments.count == 3 else {
                 fputs("Usage: WideAwake --inspect-recovery DIRECTORY\n", stderr)
                 exit(2)
@@ -20,6 +34,10 @@ import ServiceManagement
                 fputs("Could not encode recovery inspection: \(error.localizedDescription)\n", stderr)
                 exit(2)
             }
+        }
+        if let command, command.hasPrefix("--") {
+            fputs("Unknown option. Run WideAwake --help for recovery inspection.\n", stderr)
+            exit(2)
         }
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -69,13 +87,18 @@ import ServiceManagement
         controller.onChange = { [weak self] in
             guard let self else { return }
             self.panel.refresh()
+            if self.controller.needsRecovery {
+                self.item?.button?.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: "WideAwake needs recovery")
+                self.item?.button?.toolTip = "WideAwake · Power settings need attention"
+                return
+            }
             let active = self.controller.steps > 0
             self.item?.button?.image = NSImage(systemSymbolName: active ? "sun.max.fill" : "sun.horizon.fill", accessibilityDescription: "WideAwake")
             self.item?.button?.toolTip = active ? "WideAwake · \(SliderSettings.label(minutes: Int(self.controller.seconds / 60))) selected" : "WideAwake · Off"
         }
         power.onChange = { [weak self] in self?.panel.refresh() }
         power.start()
-        lid.onChange = { [weak self] closed in Task { @MainActor in await self?.controller.lidChanged(closed) } }
+        lid.onChange = { [weak self] closed in self?.controller.receiveLidChange(closed) }
         Task {
             await manager.reconcile()
             await controller.prepare(lidClosed: lid.isClosed)
@@ -149,7 +172,9 @@ import ServiceManagement
     private let manager: SessionManager
     private var ready = false
     private var showingSettings = false
+    private var durationTitle = NSTextField()
     private var duration = NSTextField()
+    private var guidance = NSTextField()
     private var message = NSTextField()
     private var rangeNote = NSTextField()
     private var batteryNote = NSTextField()
@@ -194,7 +219,7 @@ import ServiceManagement
         let gear = button("", NSRect(x: 306, y: 361, width: 30, height: 28), action: #selector(openSettings))
         gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
         gear.isBordered = false; gear.toolTip = "Timer and battery settings"; gear.setAccessibilityLabel("Settings")
-        _ = label("Keep awake for", NSRect(x: 24, y: 322, width: 310, height: 20), size: 12, color: .secondaryLabelColor)
+        durationTitle = label("Keep awake for", NSRect(x: 24, y: 322, width: 310, height: 20), size: 12, color: .secondaryLabelColor)
         duration = label("Off", NSRect(x: 22, y: 266, width: 316, height: 58), size: 42, weight: .medium)
         duration.font = .monospacedDigitSystemFont(ofSize: 42, weight: .medium)
         minus = button("−", NSRect(x: 21, y: 220, width: 30, height: 28), action: #selector(decrease))
@@ -209,16 +234,14 @@ import ServiceManagement
         middleLabel.alignment = .center
         maxLabel = label("6h", NSRect(x: 228, y: 196, width: 74, height: 18), size: 11, color: .secondaryLabelColor); maxLabel.alignment = .right
         message = label("", NSRect(x: 24, y: 140, width: 312, height: 45), size: 12)
-        _ = label("Opening the lid stops and resets the timer.", NSRect(x: 24, y: 114, width: 312, height: 20), size: 11, color: .secondaryLabelColor)
+        guidance = label("Opening the lid stops and resets the timer.", NSRect(x: 24, y: 114, width: 312, height: 20), size: 11, color: .secondaryLabelColor)
         batteryNote = label("", NSRect(x: 24, y: 61, width: 312, height: 43), size: 11, color: .secondaryLabelColor)
         separator(y: 49)
         rangeNote = label("", NSRect(x: 24, y: 17, width: 184, height: 20), size: 11, color: .secondaryLabelColor)
         turnOff = button("Turn off", NSRect(x: 216, y: 13, width: 73, height: 27), action: #selector(stopTimer))
-        turnOff.bezelStyle = .inline
         rangeNote.maximumNumberOfLines = 1
         rangeNote.lineBreakMode = .byTruncatingTail
-        let quit = button("Quit", NSRect(x: 291, y: 13, width: 47, height: 27), action: #selector(quit))
-        quit.bezelStyle = .inline
+        _ = button("Quit", NSRect(x: 291, y: 13, width: 51, height: 27), action: #selector(quit))
         refresh()
     }
     func enable() { ready = true; refresh() }
@@ -238,14 +261,18 @@ import ServiceManagement
         slider.allowsTickMarkValuesOnly = scale.stepCount <= 24
         slider.doubleValue = Double(controller.steps)
         slider.setAccessibilityLabel("Keep awake duration, \(SliderSettings.label(minutes: scale.stepMinutes)) steps")
-        let recovering = !manager.isActive && (manager.state.isDirty || manager.pendingEnd != nil)
-        let enabled = ready && !recovering && controller.phase != .arming && controller.phase != .stopping
+        let recovering = controller.needsRecovery
+        let enabled = ready && !recovering && !controller.preparing && controller.phase != .stopping
         slider.isEnabled = enabled; minus.isEnabled = enabled && controller.steps > 0
         plus.isEnabled = enabled && controller.steps < scale.stepCount
         turnOff.title = recovering ? "Retry" : "Turn off"
         turnOff.toolTip = recovering ? "Retry restoring your saved power settings" : "Stop and restore normal sleep"
         turnOff.isEnabled = ready && (controller.steps > 0 || manager.isActive || recovering) && controller.phase != .stopping
-        duration.stringValue = SliderSettings.label(minutes: Int(controller.seconds / 60))
+        durationTitle.stringValue = recovering ? "Power settings" : "Keep awake for"
+        duration.stringValue = recovering ? "Retry needed" : SliderSettings.label(minutes: Int(controller.seconds / 60))
+        guidance.stringValue = recovering ? "Keep WideAwake open until recovery finishes." : "Opening the lid stops and resets the timer."
+        slider.setAccessibilityValueDescription(duration.stringValue)
+        slider.toolTip = recovering ? guidance.stringValue : "Selected duration · \(duration.stringValue)"
         duration.font = .monospacedDigitSystemFont(ofSize: duration.stringValue.count > 10 ? 31 : 42, weight: .medium)
         maxLabel.stringValue = SliderSettings.label(minutes: scale.maximumMinutes)
         middleLabel.stringValue = scale.stepCount > 1 ? SliderSettings.label(minutes: (scale.stepCount / 2) * scale.stepMinutes) : ""
@@ -263,11 +290,14 @@ import ServiceManagement
             message.stringValue = blocked ?? controller.notice ?? "Choose a time, then close the lid to start."
             if blocked != nil { message.textColor = .labelColor }
         case .arming: message.stringValue = "Preparing sleep protection… Wait before closing."
+        case .confirming:
+            message.stringValue = "Lid closed. Confirming the timer deadline…"
         case .ready:
-            message.stringValue = "Ready. Timer starts on close.\nClose within \(SliderSettings.label(minutes: Int(controller.armingWindow / 60)))."
+            let until = manager.session?.endsAt.formatted(date: .abbreviated, time: .standard)
+            message.stringValue = "Ready. Timer starts on close.\n" + (until.map { "Close by \($0)." } ?? "Waiting for a deadline.")
             message.textColor = .labelColor
         case .running:
-            let until = manager.session?.endsAt.formatted(date: controller.seconds >= 86400 ? .abbreviated : .omitted, time: .shortened) ?? "the timer ends"
+            let until = manager.session?.endsAt.formatted(date: .abbreviated, time: .standard) ?? "the timer ends"
             message.stringValue = "Keeping awake until \(until)."
         case .stopping: message.stringValue = "Restoring normal sleep…"
         case .blocked:
@@ -275,7 +305,12 @@ import ServiceManagement
             message.textColor = .labelColor
         case let .failed(text): message.stringValue = text; message.textColor = .labelColor
         }
-        message.toolTip = message.stringValue
+        let details = message.stringValue
+        if recovering && details.contains("could not restore sleep:") {
+            message.stringValue = "WideAwake could not restore sleep.\nCheck power permissions, then choose Retry."
+        }
+        message.toolTip = details
+        message.setAccessibilityHelp(details)
     }
     @objc private func openSettings() {
         showingSettings = true
@@ -351,7 +386,7 @@ import ServiceManagement
         do {
             let scale = try draft()
             _ = try draftBattery()
-            guard ready, !manager.isActive, !manager.state.isDirty, manager.pendingEnd == nil, controller.phase != .arming, controller.phase != .stopping else {
+            guard ready, !manager.isActive, !manager.state.isDirty, manager.pendingEnd == nil, !controller.preparing, controller.phase != .stopping else {
                 throw SettingsError.invalid("Turn off the timer before changing these settings.")
             }
             settingsMessage.textColor = .secondaryLabelColor
