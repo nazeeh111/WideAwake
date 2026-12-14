@@ -6,12 +6,14 @@ The [timing tests](../../Tests/WideAwakeTests/ManualTimingTests.swift) suspend t
 | --- | --- |
 | Turn off during the first observation | No sleep change, new session or pending journal entry |
 | Close during observation, recovery setup or sleep hold | End exactly 900 seconds after the observed close |
+| Close expires before the first observation or agent reply | No new sleep hold. Preserve any earlier recovery journal |
+| An already issued hold finishes after expiry | Restore it or expose Retry on failure |
 | Confirmation takes 47 seconds | 853 seconds remain |
 | Confirmation takes 899 seconds | One second remains |
 | Confirmation takes 900 or 1,200 seconds | No new interval. Restore normal sleep |
 | Close while changing the selection, then reopen | No timer. The next selection can start normally |
 
-The controller records the close once and lets the in-flight start finish. Turning off or reopening invalidates that request in the manager even before it has created a session. The manager checks the saved generation, clamps the selected duration once, and charges time spent confirming the service against that duration. A failed restoration remains visible. See the [Swift actor reentrancy model](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0306-actors.md).
+The controller records the close synchronously at the observer callback and lets the in-flight start finish. Turning off or reopening invalidates that request in the manager even before it has created a session. The manager checks the saved generation, clamps the selected duration once, and charges time spent confirming the service against that duration. A failed restoration remains visible. See the [Swift actor reentrancy model](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0306-actors.md).
 
 These are software checks with a local clock. They do not measure physical hinge latency, clock adjustments, an unexpected process exit during a transition or whether the OS will permit closed-lid operation on a specific machine.
 

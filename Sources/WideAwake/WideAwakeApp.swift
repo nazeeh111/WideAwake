@@ -98,7 +98,7 @@ import ServiceManagement
         }
         power.onChange = { [weak self] in self?.panel.refresh() }
         power.start()
-        lid.onChange = { [weak self] closed in Task { @MainActor in await self?.controller.lidChanged(closed) } }
+        lid.onChange = { [weak self] closed in self?.controller.receiveLidChange(closed) }
         Task {
             await manager.reconcile()
             await controller.prepare(lidClosed: lid.isClosed)

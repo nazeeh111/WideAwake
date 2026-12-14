@@ -12,6 +12,10 @@ final class ManualLidSession {
     private var revision = 0
     private var closed = false
     private var queuedClose: Date?
+    private var queuedCloseExpired: Bool {
+        guard let event = queuedClose else { return false }
+        return event.addingTimeInterval(seconds) <= manager.now
+    }
     var preparing: Bool { phase == .arming || phase == .confirming }
     var needsRecovery: Bool {
         !preparing && phase != .stopping &&
@@ -85,7 +89,11 @@ final class ManualLidSession {
         let ok: Bool
         let prearm = closed ? seconds : armingWindow
         if manager.isActive { ok = await manager.resetDuration(prearm) }
-        else { ok = await manager.start(duration: prearm) != nil }
+        else {
+            ok = await manager.start(duration: prearm) { [self] in
+                revision == ticket && !queuedCloseExpired
+            } != nil
+        }
         guard revision == ticket else { return }
         if ok, manager.isActive {
             if let event = queuedClose {
@@ -95,29 +103,55 @@ final class ManualLidSession {
             }
             phase = closed ? .running : .ready
         } else {
+            if queuedCloseExpired, !manager.isActive {
+                // No new hold was acquired. A previous journal belongs to
+                // its owner and must not be released as part of this start.
+                queuedClose = nil
+                steps = 0
+                phase = .failed(manager.lastError ?? "Timer expired during preparation.")
+                onChange?()
+                return
+            }
             let blocked = manager.startBlockMessage
             await failSafely(blocked ?? notice ?? manager.lastError ?? "Could not start. Try again.", powerBlocked: blocked != nil)
         }
         onChange?()
     }
     func lidChanged(_ isClosed: Bool) async {
-        guard isClosed != closed else { return }
-        closed = isClosed
-        if !isClosed {
-            if steps > 0 || manager.isActive || manager.state.isDirty { await stop() }
-            return
-        }
-        guard steps > 0 else { return }
+        await receiveLidChange(isClosed)?.value
+    }
+
+    /// Called directly by the observer. Capture the instant and invalidate
+    /// an obsolete request before deferring the manager operation.
+    @discardableResult
+    func receiveLidChange(_ isClosed: Bool) -> Task<Void, Never>? {
+        guard isClosed != closed else { return nil }
         let event = manager.now
+        closed = isClosed
+        guard phase != .stopping else { return nil }
+        if !isClosed {
+            guard steps > 0 || manager.isActive || manager.state.isDirty else { return nil }
+            revision += 1
+            phase = .stopping
+            onChange?()
+            return Task { await stop() }
+        }
+        guard steps > 0 else { return nil }
         if phase == .arming {
             // Let the existing start or re-selection finish before changing its deadline.
             queuedClose = event
             phase = .confirming
             onChange?()
-            return
+            return nil
         }
-        guard manager.isActive else { return }
-        await confirmClose(at: event)
+        guard manager.isActive else { return nil }
+        let ticket = revision
+        phase = .confirming
+        onChange?()
+        return Task {
+            guard revision == ticket, closed else { return }
+            await confirmClose(at: event)
+        }
     }
     private func confirmClose(at event: Date) async {
         let ticket = revision
@@ -142,7 +176,7 @@ final class ManualLidSession {
         queuedClose = nil
         // An asynchronous start can be waiting on its initial observation,
         // before there is a session or journal. End must invalidate it too.
-        if !preparing && !manager.isActive && !manager.state.isDirty && manager.pendingEnd == nil { phase = .idle; onChange?(); return }
+        if !preparing && phase != .stopping && !manager.isActive && !manager.state.isDirty && manager.pendingEnd == nil { phase = .idle; onChange?(); return }
         phase = .stopping; onChange?()
         let outcome = await manager.end(reason: .user)
         guard revision == ticket else { return }

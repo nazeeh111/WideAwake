@@ -317,7 +317,8 @@ final class SessionManager {
     /// undone from the journal like an end, and the journal keeps the entry
     /// until that undo is confirmed.
     @discardableResult
-    func start(duration: TimeInterval) async -> Session? {
+    func start(duration: TimeInterval,
+               canAcquireHold: @escaping @MainActor @Sendable () -> Bool = { true }) async -> Session? {
         guard !quitRequested else {
             Log.info("start ignored: quit requested")
             return nil
@@ -329,14 +330,15 @@ final class SessionManager {
         let ticket = endTicket
         let result = await exclusive("start") { () -> Session? in
             guard self.session == nil else { return nil }
-            await self.performStart(duration: duration, ticket: ticket)
+            await self.performStart(duration: duration, ticket: ticket, canAcquireHold: canAcquireHold)
             return self.session
         }
         if case let .success(created) = result { return created }
         return nil
     }
 
-    private func performStart(duration: TimeInterval, ticket: Int) async {
+    private func performStart(duration: TimeInterval, ticket: Int,
+                              canAcquireHold: @MainActor @Sendable () -> Bool) async {
         guard session == nil else {
             Log.info("start ignored: session already active")
             return
@@ -362,6 +364,10 @@ final class SessionManager {
             }
             guard endTicket == ticket, !quitRequested else { return }
             guard noSavedSession(context: "start") else { return }
+        }
+        guard canAcquireHold() else {
+            fail("Timer expired or was cancelled before preparation finished.")
+            return
         }
         let now = clock()
         let new = SessionMath.newSession(now: now, duration: duration, maxDuration: config.maxDuration)
@@ -409,6 +415,13 @@ final class SessionManager {
         case .valid: break
         }
 
+        // A close can shorten the six-hour preparation window while the
+        // agent is arming. Recheck before the first power effect.
+        guard canAcquireHold() else {
+            let cleanup = rollBackStart(journal: journalBefore, expected: new)
+            fail((["Timer expired or was cancelled before power changed."] + cleanup).joined(separator: " "))
+            return
+        }
         do {
             try await sleepGuard.setSleepDisabled(true)
         } catch {
