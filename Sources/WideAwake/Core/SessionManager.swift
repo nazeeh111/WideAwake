@@ -104,6 +104,8 @@ final class SessionManager {
     private let notifier: any Notifying
     private let clamshell: @Sendable () -> Bool?
     private let clock: @Sendable () -> Date
+    /// Observe timer events in the same time domain as persisted deadlines.
+    var now: Date { clock() }
     private let recoveryLock: RecoveryLock
     private let recoveryLockTimeout: TimeInterval
     private let recoveryRetryDelay: TimeInterval
@@ -592,7 +594,8 @@ final class SessionManager {
     /// Reschedule an already-held sleep guard without briefly releasing it.
     /// Used once on lid close so the chosen interval starts at the hinge event.
     @discardableResult
-    func resetDuration(_ duration: TimeInterval) async -> Bool {
+    func resetDuration(_ duration: TimeInterval, from event: Date? = nil) async -> Bool {
+        let requestedAt = event ?? clock()
         let ticket = endTicket
         let result = await exclusive("reset duration") { () -> Bool in
             guard let current = self.session, duration.isFinite,
@@ -600,15 +603,24 @@ final class SessionManager {
             do { try await self.backstop.arm() }
             catch { self.fail("could not confirm recovery: \(error.localizedDescription)"); return false }
             guard self.admitDurationChange(current, ticket: ticket) else { return false }
+            // Confirming the agent can take most or all of a short timer.
+            // Clamp the original request once, never the remaining interval.
+            let now = self.clock()
+            let deadline = SessionMath.endsAt(start: min(requestedAt, now), duration: duration,
+                                              maxDuration: self.config.maxDuration)
+            guard deadline > now else {
+                self.fail("Timer expired before its deadline could be confirmed.")
+                return false
+            }
             var updated = current
-            updated.endsAt = self.clock().addingTimeInterval(SessionMath.clamp(duration, maxDuration: self.config.maxDuration))
+            updated.endsAt = deadline
             updated.extensions = []
             do { try self.store.saveSession(updated) }
             catch { self.fail("could not save timer: \(error.localizedDescription)"); return false }
             self.session = updated
             self.lastError = nil
             await self.armDeadline(updated.endsAt)
-            Log.info("timer set for \(Int(duration)) seconds from lid event")
+            Log.info("timer deadline confirmed for \(self.iso(deadline))")
             return true
         }
         if case let .success(ok) = result { return ok }

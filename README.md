@@ -4,9 +4,9 @@ Set a duration in the Mac menu bar before closing a MacBook. Closing the lid sta
 
 [Get the 0.3.1 macOS preview](https://github.com/nazeeh111/WideAwake/releases/tag/v0.3.1) · [Installation and power permissions](#install)
 
-<p><img src="docs/panel-ready.png" alt="WideAwake’s native menu bar panel is ready for a 1 hour 30 minute timer. The timer starts on lid close and resets on reopening." width="314"></p>
+<p><img src="docs/deadline/panel-ready.png" width="314" alt="Native panel with a 90-minute selection and a specific deadline for closing the lid."> <img src="docs/deadline/recovery-dark.png" width="314" alt="A failed restoration now says Retry needed, with a power permission hint and an enabled Retry button."></p>
 
-The panel shows the ready state. Controlled tests exercise the power-state logic with simulated events. Physical closed-lid operation still needs hardware validation. [Verification record](docs/VERIFICATION.md)
+These [current source captures](docs/deadline/README.md) show the actual AppKit views with disposable test state. The public 0.3.1 preview predates this timing and recovery update. [Earlier ready panel](docs/panel-ready.png) Physical closed-lid operation still needs hardware validation. [Verification record](docs/VERIFICATION.md)
 
 ## A native control case
 
@@ -25,7 +25,9 @@ A [later unlocked native follow-up](docs/native-followup/README.md) observed one
 3. Close the lid. The selected time starts then.
 4. Open the lid to stop and reset. Choose another time when you need it.
 
-Move the slider to **Off** to cancel at any time. If you leave it ready with the lid open, it disarms after six hours, or the configured maximum if that is shorter. Expiry while closed restores normal sleep behavior.
+In current source, **Close by** gives the last time the armed timer will wait for you. The selected duration starts from the close event WideAwake receives, including time spent waiting for the recovery service. If that whole interval has already elapsed, WideAwake attempts to restore normal sleep. A close that arrives during startup is remembered while startup completes. Wait for **Ready** before relying on the timer.
+
+Move the slider to **Off** to cancel at any time. **Turn off** also cancels a pending start. If you leave it ready with the lid open, it disarms after six hours, or the configured maximum if that is shorter. Expiry while closed restores normal sleep behavior.
 
 ## Your timer. Your battery limits.
 
@@ -44,7 +46,7 @@ Settings persist across restarts. **Defaults** restores 15-minute steps, a 6-hou
 
 Both percentages are editable. Use 1–100% for Low Power Mode and 1–99% for stopping, with the stop limit lower than the Low Power Mode limit. For example, choose **25% / 5%** to keep using the timer below 10%. Limits are strict: a 10% stop limit stops at 9%, not at 10%.
 
-Connecting power bypasses the battery stop limit. Critical heat still ends a timer. If starting is blocked, the panel explains the reason and how to proceed. Reconnect power or lower your stop limit, then select a duration again. If a safeguard ends a timer, its reason stays visible. **Retry** appears when power settings still need restoring.
+Connecting power bypasses the battery stop limit. Critical heat still ends a timer. If starting is blocked, the panel explains the reason and how to proceed. Reconnect power or lower your stop limit, then select a duration again. If a safeguard ends a timer, its reason stays visible. **Retry** appears when power settings still need restoring. Current source shows **Retry needed** in the panel and a warning icon in the menu bar. Keep the app open. Check the power permission settings and choose **Retry**. The message tooltip retains the detailed error.
 
 WideAwake preserves Low Power Mode if you already had it enabled before the timer. Changes it makes are recorded before they happen and undone when the session ends.
 
@@ -90,7 +92,7 @@ Battery and thermal safeguards remain enabled. Your saved battery limits control
 
 ### Inspecting recovery state
 
-The executable accepts `WideAwake --inspect-recovery DIRECTORY` to print a
+Current source supports `WideAwake --help` without starting the menu app. The executable accepts `WideAwake --inspect-recovery DIRECTORY` to print a
 read-only JSON inspection of `session.json` and `state.json` in the supplied
 directory. It reports stored session and journal entries separately from
 hardware observation and effect attempts, which it does not perform. The two
@@ -129,7 +131,7 @@ uncooperative writer changing files after the last check.
 
 ## Verification
 
-Release tests cover timer selection, custom battery boundaries, plugged-in behavior, reconnect-and-retry, settings persistence, failed saves, native form validation, recovery retries, close/open cycles and restoration. The timer image is captured from the installed 0.3.0 app; the settings and state examples are rendered from the same AppKit views using disposable state and simulated hardware. See [verification details](docs/VERIFICATION.md) and [changes in 0.3.0](CHANGELOG.md).
+Release tests cover timer selection, custom battery boundaries, plugged-in behavior, reconnect-and-retry, settings persistence, failed saves, native form validation, recovery retries, close/open cycles and restoration. The earlier 0.3.0 timer image is from the installed app. The new deadline and recovery panels use simulated services. See [verification details](docs/VERIFICATION.md) and [changes in 0.3.0](CHANGELOG.md).
 
 Physical closed-lid behavior across Mac models, external displays and other sleep utilities still needs hardware feedback. This remains a preview.
 

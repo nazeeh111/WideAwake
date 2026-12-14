@@ -51,8 +51,13 @@ import XCTest
         panel.view.layer?.backgroundColor = NSColor(white: 0.96, alpha: 1).cgColor
         panel.view.appearance = NSAppearance(named: .aqua)
         panel.enable()
+        XCTAssertEqual(panel.slider.accessibilityValueDescription(), "Off")
         try capture(panel, name: "panel-off")
         await c.choose(6); panel.refresh()
+        XCTAssertEqual(panel.slider.accessibilityValueDescription(), "1h 30min")
+        let armDeadline = try XCTUnwrap(m.session?.endsAt).formatted(date: .abbreviated, time: .standard)
+        let fields = descendants(panel.view).compactMap { $0 as? NSTextField }
+        XCTAssertTrue(fields.contains { $0.stringValue.contains("Close by \(armDeadline)") })
         try capture(panel, name: "panel-ready")
         panel.view.appearance = NSAppearance(named: .darkAqua)
         panel.view.layer?.backgroundColor = NSColor(white: 0.16, alpha: 1).cgColor
@@ -111,6 +116,11 @@ import XCTest
         await c.stop(); panel.refresh()
         let retry = try XCTUnwrap(descendants(panel.view).compactMap { $0 as? NSButton }.first { $0.title == "Retry" })
         XCTAssertTrue(retry.isEnabled)
+        let fields = descendants(panel.view).compactMap { $0 as? NSTextField }
+        XCTAssertTrue(fields.contains { $0.stringValue == "Retry needed" })
+        XCTAssertTrue(fields.contains { $0.stringValue.contains("choose Retry") &&
+            $0.toolTip?.contains("password") == true })
+        XCTAssertTrue(c.needsRecovery)
         XCTAssertFalse(panel.slider.isEnabled)
         try assertReadable(panel, containing: "could not restore sleep", appearance: .aqua, background: 0.96, name: "recovery-light")
         try assertReadable(panel, containing: "could not restore sleep", appearance: .darkAqua, background: 0.16, name: "recovery-dark")
